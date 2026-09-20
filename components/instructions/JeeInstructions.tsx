@@ -1,6 +1,7 @@
 "use client";
 
-import { ChevronLeftIcon, Play } from "lucide-react";
+import { ChevronLeftIcon, Loader2, Play } from "lucide-react";
+import { useTransition } from "react";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -22,7 +23,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import Link from "next/link";
+import { startTestAttempt } from "@/server/attempts/attempt.actions";
 
 interface TestItem {
   id: string;
@@ -39,6 +40,16 @@ interface TestItem {
 const JEEInstructions = ({ test }: { test: TestItem }) => {
   const positiveMark = test.marksPerQuestion;
   const negativeMark = test.negativeMarking ? test.negativeMarkValue : 0;
+  const [isPending, startTransition] = useTransition();
+
+  const handleStart = () => {
+    startTransition(async () => {
+      // startTestAttempt creates or resumes an attempt in the DB,
+      // then redirects server-side to /dashboard/test/[testId]/attempt.
+      // The redirect is Promise<never> so no return value is used here.
+      await startTestAttempt(test.id);
+    });
+  };
 
   return (
     <Dialog>
@@ -188,18 +199,21 @@ const JEEInstructions = ({ test }: { test: TestItem }) => {
         </DialogHeader>
         <DialogFooter className="flex-row items-center justify-end border-t bg-background px-6 py-4">
           <DialogClose asChild>
-            <Button variant="outline">
+            <Button variant="outline" disabled={isPending}>
               <ChevronLeftIcon />
               Back
             </Button>
           </DialogClose>
-          <DialogClose asChild>
-            <Button asChild type="button">
-              <Link href={`/dashboard/test/${test.id}/attempt/`}>
-                I Understand
-              </Link>
-            </Button>
-          </DialogClose>
+          <Button type="button" onClick={handleStart} disabled={isPending}>
+            {isPending ? (
+              <>
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                Starting…
+              </>
+            ) : (
+              "I Understand, Start Test"
+            )}
+          </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

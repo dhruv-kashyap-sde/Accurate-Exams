@@ -98,7 +98,7 @@ ExamSchema.pre("save", function () {
 
 // Get or create the model (handles hot reload in development)
 export function getExamModel(): Model<IExamDocument> {
-  console.log("Available models:", Object.keys(mongoose.models))
+  // console.log("Available models:", Object.keys(mongoose.models))
 
   return mongoose.models.Exam || mongoose.model<IExamDocument>("Exam", ExamSchema)
 }

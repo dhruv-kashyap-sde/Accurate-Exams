@@ -4,6 +4,7 @@ import { getExamById } from "@/lib/models/exam";
 import { getAttemptQuestionsByTest } from "@/lib/models/question";
 import { getTestById } from "@/lib/models/test";
 import { hasActiveBatchAccess } from "@/server/batches/access.service";
+import { findActiveAttempt, expireAttempt } from "@/server/attempts/attempt.repository";
 import { TestProvider } from "@/context/TestContext";
 import { getServerSession } from "next-auth";
 import { notFound, redirect } from "next/navigation";
@@ -26,10 +27,11 @@ const TestAttempt = async ({
   }
 
   const test = await getTestById(testId);
+  
   if (!test) {
     notFound();
   }
-
+  
   const batchId = test.batch.toString();
   const batch = await getBatchById(batchId);
 
@@ -44,6 +46,22 @@ const TestAttempt = async ({
       notFound();
     }
     redirect(`/exam/${exam.slug}/${batch.slug}`);
+  }
+
+  // Fetch the active attempt — must exist (created by startTestAttempt action).
+  // Direct URL access without going through the action will land here with no attempt.
+  const attempt = await findActiveAttempt(session.user.id, testId);
+
+  if (!attempt) {
+    // No active attempt exists. User likely navigated here directly without
+    // going through startTestAttempt, or the attempt was already submitted/expired.
+    redirect("/dashboard");
+  }
+
+  // Server-side expiry check — backend is the source of truth for the clock.
+  if (attempt.expiresAt < new Date()) {
+    await expireAttempt(attempt._id.toString());
+    redirect("/dashboard");
   }
 
   const questions = await getAttemptQuestionsByTest(testId);
@@ -61,23 +79,29 @@ const TestAttempt = async ({
     order: question.order,
   }));
 
-  console.log("[ATTEMPT QUESTIONS]", {
-    userId: session.user.id,
-    testId,
-    batchId,
-    totalQuestions: serializedQuestions.length,
-    questions: serializedQuestions,
-  });
+  // console.log("[ATTEMPT QUESTIONS]", {
+  //   userId: session.user.id,
+  //   testId,
+  //   batchId,
+  //   totalQuestions: serializedQuestions.length,
+  //   questions: serializedQuestions,
+  // });
 
   return (
     <TestProvider
       questions={serializedQuestions}
-      durationMinutes={test.duration}
+      user={{
+        id: session.user.id,
+        name: session.user.name || "",
+        email: session.user.email || "",
+      }}
+      attemptId={attempt._id.toString()}
+      expiresAt={attempt.expiresAt.toISOString()}
       marksPerQuestion={test.marksPerQuestion}
       negativeMarking={test.negativeMarking}
       negativeMarkValue={test.negativeMarkValue}
     >
-      <TestAttemptClient testTitle={test.title} />
+      <TestAttemptClient testTitle={test.title} batchTitle={batch.title} />
     </TestProvider>
   );
 };
