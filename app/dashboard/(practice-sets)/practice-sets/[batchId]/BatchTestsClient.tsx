@@ -3,12 +3,14 @@
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
+import type { TestAttemptStat, TestAttemptStatus } from "@/server/attempts/attempt.repository"
 import {
   ArrowLeft,
   Clock,
   HelpCircle,
   Minus,
   Star,
+  RotateCcw,
 } from "lucide-react"
 import Link from "next/link"
 import JEEInstructions from "@/components/instructions/JeeInstructions"
@@ -38,11 +40,13 @@ interface BatchInfo {
 interface BatchTestsClientProps {
   batch: BatchInfo
   tests: TestItem[]
+  attemptStats: TestAttemptStat[]
 }
 
 export default function BatchTestsClient({
   batch,
   tests,
+  attemptStats,
 }: BatchTestsClientProps) {
   return (
     <div className="space-y-6">
@@ -67,9 +71,16 @@ export default function BatchTestsClient({
       {/* Tests Grid */}
       {tests.length > 0 ? (
         <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-          {tests.map((test) => (
-            <TestCard key={test.id} test={test} />
-          ))}
+          {tests.map((test) => {
+            const stat = attemptStats.find((s) => s.testId === test.id)
+            return (
+              <TestCard
+                key={test.id}
+                test={test}
+                attemptStat={stat ?? { testId: test.id, count: 0, status: "new" }}
+              />
+            )
+          })}
         </div>
       ) : (
         <Card>
@@ -87,14 +98,52 @@ export default function BatchTestsClient({
   )
 }
 
-function TestCard({ test }: { test: TestItem }) {
+// ─── Status badge helpers ──────────────────────────────────────────────────────
+
+const statusConfig: Record<
+  TestAttemptStatus,
+  { label: string; className: string }
+> = {
+  new: {
+    label: "New",
+    className:
+      "bg-blue-100 text-blue-700 border-blue-200 dark:bg-blue-900/40 dark:text-blue-300 dark:border-blue-700",
+  },
+  in_progress: {
+    label: "In Progress",
+    className:
+      "bg-orange-100 text-orange-700 border-orange-200 dark:bg-orange-900/40 dark:text-orange-300 dark:border-orange-700",
+  },
+  completed: {
+    label: "Completed",
+    className:
+      "bg-green-100 text-green-700 border-green-200 dark:bg-green-900/40 dark:text-green-300 dark:border-green-700",
+  },
+}
+
+function TestCard({
+  test,
+  attemptStat,
+}: {
+  test: TestItem
+  attemptStat: TestAttemptStat
+}) {
+  const { label, className } = statusConfig[attemptStat.status]
   return (
     <>
     <Card className="transition-shadow hover:shadow-md flex flex-col">
       <CardHeader className="pb-3">
-        <CardTitle className="text-base font-semibold leading-tight">
-          {test.title}
-        </CardTitle>
+        <div className="flex items-start justify-between gap-2">
+          <CardTitle className="text-base font-semibold leading-tight flex-1">
+            {test.title}
+          </CardTitle>
+          <Badge
+            variant="outline"
+            className={`shrink-0 text-[11px] font-semibold px-2 py-0.5 rounded-full border ${className}`}
+          >
+            {label}
+          </Badge>
+        </div>
       </CardHeader>
 
       <CardContent className="flex-1 flex flex-col justify-between gap-4">
@@ -117,6 +166,18 @@ function TestCard({ test }: { test: TestItem }) {
             <span>Total Marks</span>
           </div>
           <span className="text-right font-medium">{test.totalMarks}</span>
+
+          <div className="flex items-center gap-1.5 text-muted-foreground">
+            <RotateCcw className="h-3.5 w-3.5" />
+            <span>Attempts</span>
+          </div>
+          <span className="text-right font-medium">
+            {attemptStat.count === 0 ? (
+              <span className="text-muted-foreground font-normal italic">Never Started</span>
+            ) : (
+              attemptStat.count
+            )}
+          </span>
 
           {test.negativeMarking && (
             <>

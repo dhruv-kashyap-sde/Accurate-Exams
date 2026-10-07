@@ -6,6 +6,7 @@ import { getBatchById } from "@/lib/models/batch"
 import { getTestsByBatch } from "@/lib/models/test"
 import { ensureModelsRegistered } from "@/lib/models/registry"
 import dbConnect from "@/lib/mongoose"
+import { getAttemptStatsForTests } from "@/server/attempts/attempt.repository"
 import BatchTestsClient from "./BatchTestsClient"
 
 interface BatchTestsPageProps {
@@ -63,9 +64,13 @@ export default async function BatchTestsPage({ params }: BatchTestsPageProps) {
     totalMarks: test.questionCount * test.marksPerQuestion,
   }))
 
+  // Fetch attempt stats for all tests in one batched query
+  const testIds = serializedTests.map((t) => t.id)
+  const attemptStats = await getAttemptStatsForTests(session.user.id, testIds)
+
   return (
     <>
-    <BatchTestsClient batch={serializedBatch} tests={serializedTests} />
+    <BatchTestsClient batch={serializedBatch} tests={serializedTests} attemptStats={attemptStats} />
     </>
   )
 }

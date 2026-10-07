@@ -13,6 +13,16 @@ import dbConnect from "@/lib/mongoose"
 import { Attempt, IAttemptDocument } from "@/models/Attempt.model"
 import { Types } from "mongoose"
 
+// ─── Types (exported) ─────────────────────────────────────────────────────────
+
+export type TestAttemptStatus = "new" | "in_progress" | "completed"
+
+export interface TestAttemptStat {
+  testId: string
+  count: number
+  status: TestAttemptStatus
+}
+
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 export interface UpdateAnswerPayload {
@@ -56,6 +66,50 @@ export async function getAttemptById(
   const AttemptModel = Attempt()
 
   return AttemptModel.findById(new Types.ObjectId(attemptId))
+}
+
+/**
+ * Fetch attempt stats (count + status) for a list of tests for a given user.
+ *
+ * Returns one entry per testId that has at least one attempt.
+ * Status priority: in_progress > submitted|expired (both map to "completed") > "new"
+ */
+export async function getAttemptStatsForTests(
+  userId: string,
+  testIds: string[]
+): Promise<TestAttemptStat[]> {
+  await dbConnect()
+  const AttemptModel = Attempt()
+
+  const userObjId = new Types.ObjectId(userId)
+  const testObjIds = testIds.map((id) => new Types.ObjectId(id))
+
+  // Fetch all attempts for this user across the given tests
+  const attempts = await AttemptModel.find(
+    { userId: userObjId, testId: { $in: testObjIds } },
+    { testId: 1, status: 1, _id: 0 }
+  ).lean()
+
+  // Group by testId
+  const map = new Map<string, { count: number; hasInProgress: boolean; hasCompleted: boolean }>()
+
+  for (const a of attempts) {
+    const tid = a.testId.toString()
+    const entry = map.get(tid) ?? { count: 0, hasInProgress: false, hasCompleted: false }
+    entry.count += 1
+    if (a.status === "in_progress") entry.hasInProgress = true
+    else entry.hasCompleted = true
+    map.set(tid, entry)
+  }
+
+  return testIds.map((id) => {
+    const entry = map.get(id)
+    if (!entry) return { testId: id, count: 0, status: "new" as TestAttemptStatus }
+    const status: TestAttemptStatus = entry.hasInProgress
+      ? "in_progress"
+      : "completed"
+    return { testId: id, count: entry.count, status }
+  })
 }
 
 // ─── Write Operations ─────────────────────────────────────────────────────────
