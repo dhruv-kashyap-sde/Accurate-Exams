@@ -9,7 +9,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { saveAnswerAction } from "@/server/attempts/attempt.actions";
+import { saveAnswerAction, saveCurrentQuestionIndexAction } from "@/server/attempts/attempt.actions";
 
 export interface SerializedQuestion {
   id: string;
@@ -39,6 +39,12 @@ interface QuestionAttemptState {
   markedForReview: boolean;
   visited: boolean;
 }
+
+// Shape of the initialAnswers prop passed from the server page.
+export type InitialAnswersMap = Record<
+  string,
+  { selectedOption: number | null; markedForReview: boolean; visited: boolean }
+>;
 
 interface TestContextValue {
   questions: SerializedQuestion[];
@@ -71,13 +77,32 @@ const defaultQuestionState: QuestionAttemptState = {
   visited: false,
 };
 
-function createInitialQuestionState(questions: SerializedQuestion[]) {
+/**
+ * Build the initial question state map.
+ *
+ * If `initialAnswers` is provided (resumed attempt), hydrate each question
+ * from the saved DB state so the student sees their exact progress.
+ * Otherwise fall back to a fresh state where only Q1 is pre-visited.
+ */
+function createInitialQuestionState(
+  questions: SerializedQuestion[],
+  initialAnswers?: InitialAnswersMap
+): Record<string, QuestionAttemptState> {
   return questions.reduce<Record<string, QuestionAttemptState>>((acc, question, index) => {
-    acc[question.id] = {
-      ...defaultQuestionState,
-      // First question is visible immediately when attempt starts.
-      visited: index === 0,
-    };
+    const saved = initialAnswers?.[question.id];
+    if (saved) {
+      acc[question.id] = {
+        selectedOption: saved.selectedOption,
+        markedForReview: saved.markedForReview,
+        visited: saved.visited,
+      };
+    } else {
+      acc[question.id] = {
+        ...defaultQuestionState,
+        // First question is visible immediately when a fresh attempt starts.
+        visited: index === 0,
+      };
+    }
     return acc;
   }, {});
 }
@@ -91,6 +116,8 @@ export function TestProvider({
   marksPerQuestion,
   negativeMarking,
   negativeMarkValue,
+  initialAnswers,
+  initialQuestionIndex = 0,
 }: {
   children: React.ReactNode;
   questions: SerializedQuestion[];
@@ -102,19 +129,35 @@ export function TestProvider({
   marksPerQuestion: number;
   negativeMarking: boolean;
   negativeMarkValue: number;
+  /**
+   * Saved answers from the DB, keyed by questionId.
+   * Passed from the server page on resume so the student sees their progress.
+   * Omit (or pass undefined) for a brand-new attempt.
+   */
+  initialAnswers?: InitialAnswersMap;
+  /**
+   * The 0-based question index the student was on when they last left.
+   * Defaults to 0 for a fresh attempt.
+   */
+  initialQuestionIndex?: number;
 }) {
   const totalQuestions = questions.length;
-  const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
+
+  // Hydrate from saved DB state on mount; start at Q1 for fresh attempts.
+  const [currentQuestionIndex, setCurrentQuestionIndex] = useState(initialQuestionIndex);
   const [questionState, setQuestionState] = useState<Record<string, QuestionAttemptState>>(
-    () => createInitialQuestionState(questions)
+    () => createInitialQuestionState(questions, initialAnswers)
   );
 
-  // Debounce ref: holds the pending timeout ID for the current save.
+  // Debounce ref: holds the pending timeout ID for the current answer-save.
   // Cleared and reset on every state change so rapid updates collapse into one request.
   const saveDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  // Debounce ref for saving the current question index (separate from answer saves).
+  const indexDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   /**
-   * Fire a debounced server-side save for a single question.
+   * Fire a debounced server-side save for a single question's answer state.
    * The UI state is always updated synchronously before this is called.
    * Errors are swallowed — the in-memory state is the live fallback.
    */
@@ -137,16 +180,29 @@ export function TestProvider({
     [attemptId]
   );
 
+  /**
+   * Persist the current question index to the DB, debounced.
+   * Called on every question navigation so the position survives a refresh.
+   */
+  const triggerIndexSave = useCallback(
+    (index: number) => {
+      if (indexDebounceRef.current) {
+        clearTimeout(indexDebounceRef.current);
+      }
+      indexDebounceRef.current = setTimeout(() => {
+        saveCurrentQuestionIndexAction(attemptId, index).catch(() => {
+          // Silently ignore — worst case the student resumes at a nearby question.
+        });
+      }, 500);
+    },
+    [attemptId]
+  );
+
   // Compute initial remaining seconds from the server-provided expiresAt.
   // This is calculated once on mount so the timer is always backend-driven.
   const [remainingSeconds, setRemainingSeconds] = useState(() =>
     Math.max(0, Math.ceil((new Date(expiresAt).getTime() - Date.now()) / 1000))
   );
-
-  useEffect(() => {
-    setQuestionState(createInitialQuestionState(questions));
-    setCurrentQuestionIndex(0);
-  }, [questions]);
 
   useEffect(() => {
     // Re-derive the end time from expiresAt each time it changes.
@@ -227,8 +283,11 @@ export function TestProvider({
       });
 
       setCurrentQuestionIndex(safeIndex);
+
+      // Persist the new position to the DB so it survives a page refresh.
+      triggerIndexSave(safeIndex);
     },
-    [currentQuestionIndex, questions, totalQuestions, triggerSave]
+    [currentQuestionIndex, questions, totalQuestions, triggerSave, triggerIndexSave]
   );
 
   const goToNextQuestion = useCallback(() => {

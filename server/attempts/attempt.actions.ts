@@ -22,7 +22,10 @@ import {
   getAttemptById,
   submitAttempt,
   updateAnswer,
+  saveCurrentQuestionIndex,
   type UpdateAnswerPayload,
+  getSubmittedAttemptsForTest,
+  type SubmittedAttemptSummary,
 } from "@/server/attempts/attempt.repository"
 import { getServerSession } from "next-auth"
 import { redirect } from "next/navigation"
@@ -340,6 +343,91 @@ export async function saveAnswerAction(
 
   // ── 6. Atomic answer update ────────────────────────────────────────────────
   await updateAnswer(attemptId, questionId, payload)
+
+  return { success: true }
+}
+
+// ─── getAttemptHistoryAction ──────────────────────────────────────────────────
+
+/**
+ * Return the submission history for the currently authenticated user on a
+ * given test.
+ *
+ * Called by the "View Report" dialog on the batch tests page when first opened.
+ * Returns a lightweight list (no answers array) sorted newest-first.
+ *
+ * Does NOT redirect — returns an empty array on auth failure so the dialog
+ * degrades gracefully without crashing the UI.
+ *
+ * @param testId - MongoDB ObjectId string of the test.
+ */
+export async function getAttemptHistoryAction(
+  testId: string
+): Promise<SubmittedAttemptSummary[]> {
+  const session = await getServerSession(authOptions)
+
+  if (!session?.user?.id) {
+    return []
+  }
+
+  return getSubmittedAttemptsForTest(session.user.id, testId)
+}
+
+// ─── saveCurrentQuestionIndexAction ──────────────────────────────────────────
+
+/**
+ * Persist the student's current question index to the attempt document.
+ *
+ * Called on every question navigation (Next, Previous, grid click).
+ * Enables resuming the test at the exact question the student was on
+ * after a page refresh, browser crash, or device switch.
+ *
+ * Does NOT redirect — returns a typed result so the client can silently
+ * ignore failures without breaking the UI.
+ *
+ * @param attemptId - MongoDB ObjectId string of the active attempt.
+ * @param index     - 0-based index of the question now being displayed.
+ */
+export async function saveCurrentQuestionIndexAction(
+  attemptId: string,
+  index: number
+): Promise<{ success: boolean; error?: string }> {
+  // ── 1. Auth ────────────────────────────────────────────────────────────────
+  const session = await getServerSession(authOptions)
+
+  if (!session?.user?.id) {
+    return { success: false, error: "unauthenticated" }
+  }
+
+  const userId = session.user.id
+
+  // ── 2. Fetch attempt & validate ownership ──────────────────────────────────
+  const attempt = await getAttemptById(attemptId)
+
+  if (!attempt) {
+    return { success: false, error: "attempt_not_found" }
+  }
+
+  if (attempt.userId.toString() !== userId) {
+    return { success: false, error: "forbidden" }
+  }
+
+  // ── 3. Status + expiry check ───────────────────────────────────────────────
+  if (attempt.status !== "in_progress") {
+    return { success: false, error: "attempt_not_active" }
+  }
+
+  if (attempt.expiresAt < new Date()) {
+    return { success: false, error: "attempt_expired" }
+  }
+
+  // ── 4. Validate index range ────────────────────────────────────────────────
+  if (!Number.isInteger(index) || index < 0) {
+    return { success: false, error: "invalid_index" }
+  }
+
+  // ── 5. Persist ────────────────────────────────────────────────────────────
+  await saveCurrentQuestionIndex(attemptId, index)
 
   return { success: true }
 }

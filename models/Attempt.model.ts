@@ -35,6 +35,8 @@ export interface IAttempt {
   expiresAt: Date
   status: AttemptStatus
   answers: IAnswerEntry[]
+  /** The 0-based index of the question the student was on when they last saved. */
+  currentQuestionIndex: number
   score: number | null
   submittedAt: Date | null
   createdAt: Date
@@ -113,6 +115,12 @@ const AttemptSchema = new Schema<IAttemptDocument>(
     answers: {
       type: [AnswerEntrySchema],
       default: [],
+    },
+    /** 0-based index of the last question the student was viewing. Persisted on every navigation. */
+    currentQuestionIndex: {
+      type: Number,
+      default: 0,
+      min: 0,
     },
     score: {
       type: Number,

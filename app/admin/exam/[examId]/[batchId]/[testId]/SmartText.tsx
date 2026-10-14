@@ -1,4 +1,6 @@
 
+"use client";
+
 import { memo, useMemo } from "react";
 import { InlineMath, BlockMath } from "react-katex";
 

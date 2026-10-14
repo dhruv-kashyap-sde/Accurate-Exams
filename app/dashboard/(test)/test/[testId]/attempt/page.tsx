@@ -77,7 +77,25 @@ const TestAttempt = async ({
     ],
     imageURL: question.imageURL,
     order: question.order,
-  }));
+  }))
+
+  // Serialize saved answers from the DB attempt so the client can resume exactly
+  // where the student left off (selected options, review flags, visited state).
+  const initialAnswers: Record<string, { selectedOption: number | null; markedForReview: boolean; visited: boolean }> = {}
+  for (const answer of attempt.answers) {
+    initialAnswers[answer.questionId.toString()] = {
+      selectedOption: answer.selectedOption,
+      markedForReview: answer.markedForReview,
+      visited: answer.visited,
+    }
+  }
+
+  // Clamp to valid range in case questions count changed after attempt was created.
+  const savedIndex = attempt.currentQuestionIndex ?? 0
+  const initialQuestionIndex = Math.min(
+    Math.max(0, savedIndex),
+    Math.max(0, serializedQuestions.length - 1)
+  );
 
   // console.log("[ATTEMPT QUESTIONS]", {
   //   userId: session.user.id,
@@ -100,6 +118,8 @@ const TestAttempt = async ({
       marksPerQuestion={test.marksPerQuestion}
       negativeMarking={test.negativeMarking}
       negativeMarkValue={test.negativeMarkValue}
+      initialAnswers={initialAnswers}
+      initialQuestionIndex={initialQuestionIndex}
     >
       <TestAttemptClient testTitle={test.title} batchTitle={batch.title} />
     </TestProvider>

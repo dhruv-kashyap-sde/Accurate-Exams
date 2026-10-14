@@ -208,6 +208,33 @@ export async function updateAnswer(
 }
 
 /**
+ * Persist the student's current question index to the database.
+ *
+ * Called on every question navigation so that on resume (page refresh,
+ * crash, device switch) the student is returned to the exact question
+ * they were on.
+ *
+ * Returns the updated attempt, or null if the attemptId is invalid.
+ */
+export async function saveCurrentQuestionIndex(
+  attemptId: string,
+  index: number
+): Promise<IAttemptDocument | null> {
+  await dbConnect()
+  const AttemptModel = Attempt()
+
+  return AttemptModel.findOneAndUpdate(
+    {
+      _id: new Types.ObjectId(attemptId),
+      status: "in_progress",
+    },
+    { $set: { currentQuestionIndex: index } },
+    { new: true }
+  )
+}
+
+
+/**
  * Mark an attempt as submitted and record its final score + timestamp.
  *
  * Should only be called AFTER score has been calculated in the action layer.
@@ -262,4 +289,59 @@ export async function expireAttempt(
     },
     { new: true }
   )
+}
+
+// ─── Result / History queries ──────────────────────────────────────────────────
+
+export interface SubmittedAttemptSummary {
+  attemptId: string
+  /** 1-based attempt number (1 = first attempt, 2 = second, etc.) */
+  attemptNumber: number
+  /** ISO string of when the attempt was submitted / expired */
+  submittedAt: string
+  /** ISO string of when the attempt started */
+  startedAt: string
+  /** Final status — "submitted" or "expired" */
+  status: "submitted" | "expired"
+  /** Score (null if the attempt expired without a score being recorded) */
+  score: number | null
+}
+
+/**
+ * Fetch the full submission history for a user + test.
+ *
+ * Returns attempts with status "submitted" or "expired", sorted by
+ * submittedAt descending (most recent first).
+ *
+ * Used to populate the "View Report" popup on the BatchTestsClient.
+ */
+export async function getSubmittedAttemptsForTest(
+  userId: string,
+  testId: string
+): Promise<SubmittedAttemptSummary[]> {
+  await dbConnect()
+  const AttemptModel = Attempt()
+
+  const attempts = await AttemptModel.find(
+    {
+      userId: new Types.ObjectId(userId),
+      testId: new Types.ObjectId(testId),
+      status: { $in: ["submitted", "expired"] },
+    },
+    // Projection — only what the popup needs; excludes the heavy answers array
+    { _id: 1, startedAt: 1, submittedAt: 1, status: 1, score: 1 }
+  )
+    .sort({ submittedAt: -1 })
+    .lean()
+
+  // Assign attempt numbers: the oldest attempt = 1, newest = N
+  const total = attempts.length
+  return attempts.map((a, idx) => ({
+    attemptId: a._id.toString(),
+    attemptNumber: total - idx, // newest is last attempt number
+    submittedAt: (a.submittedAt ?? a.startedAt).toISOString(),
+    startedAt: a.startedAt.toISOString(),
+    status: a.status as "submitted" | "expired",
+    score: a.score ?? null,
+  }))
 }
