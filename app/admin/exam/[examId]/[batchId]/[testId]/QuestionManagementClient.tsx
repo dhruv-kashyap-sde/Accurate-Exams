@@ -117,8 +117,12 @@ export default function QuestionManagementClient({
   // Image handling
   const [selectedImageFile, setSelectedImageFile] = useState<File | null>(null)
   const [imagePreview, setImagePreview] = useState<string | null>(null)
+  const [uploadedImageURL, setUploadedImageURL] = useState<string | null>(null)
+  const [isUploadingImage, setIsUploadingImage] = useState(false)
+  const [quickUploadingId, setQuickUploadingId] = useState<string | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const editFileInputRef = useRef<HTMLInputElement>(null)
+  const quickUploadRefs = useRef<Map<string, HTMLInputElement>>(new Map())
 
   const [newQuestion, setNewQuestion] = useState({
     question: "",
@@ -140,8 +144,30 @@ export default function QuestionManagementClient({
     })
     setSelectedImageFile(null)
     setImagePreview(null)
+    setUploadedImageURL(null)
     if (fileInputRef.current) {
       fileInputRef.current.value = ""
+    }
+  }
+
+  // Upload a File to Cloudinary via our API route
+  const uploadImageToCloudinary = async (file: File): Promise<string | null> => {
+    const formData = new FormData()
+    formData.append("file", file)
+    try {
+      const res = await fetch("/api/upload/cloudinary", {
+        method: "POST",
+        body: formData,
+      })
+      const json = await res.json()
+      if (!res.ok) {
+        toast.error(json.error ?? "Image upload failed")
+        return null
+      }
+      return json.url as string
+    } catch {
+      toast.error("Image upload failed")
+      return null
     }
   }
 
@@ -160,19 +186,79 @@ export default function QuestionManagementClient({
       }
 
       setSelectedImageFile(file)
+      // Show local preview immediately
       const reader = new FileReader()
-      reader.onloadend = () => {
-        setImagePreview(reader.result as string)
-      }
+      reader.onloadend = () => setImagePreview(reader.result as string)
       reader.readAsDataURL(file)
+
+      // Upload to Cloudinary
+      setIsUploadingImage(true)
+      const url = await uploadImageToCloudinary(file)
+      setIsUploadingImage(false)
+      if (url) {
+        setUploadedImageURL(url)
+        toast.success("Image uploaded successfully")
+      } else {
+        // Clear on failure
+        setSelectedImageFile(null)
+        setImagePreview(null)
+        setUploadedImageURL(null)
+        if (isEdit && editFileInputRef.current) editFileInputRef.current.value = ""
+        if (!isEdit && fileInputRef.current) fileInputRef.current.value = ""
+      }
     }
   }
 
   const handleRemoveImage = () => {
     setSelectedImageFile(null)
     setImagePreview(null)
+    setUploadedImageURL(null)
     if (fileInputRef.current) fileInputRef.current.value = ""
     if (editFileInputRef.current) editFileInputRef.current.value = ""
+  }
+
+  // Quick-upload image directly from the table row (for questions without image)
+  const handleQuickImageUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    question: Question
+  ) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+
+    const validTypes = ["image/jpeg", "image/png", "image/gif", "image/webp"]
+    if (!validTypes.includes(file.type)) {
+      toast.error("Invalid file type. Only JPEG, PNG, GIF, and WebP are allowed.")
+      return
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      toast.error("File too large. Maximum size is 5MB.")
+      return
+    }
+
+    setQuickUploadingId(question._id)
+    const url = await uploadImageToCloudinary(file)
+    if (!url) {
+      setQuickUploadingId(null)
+      return
+    }
+
+    // Save the image URL to this question
+    startTransition(async () => {
+      const result = await updateQuestion(examId, batchId, testId, question._id, {
+        imageURL: url,
+      })
+      if (result.success) {
+        setQuestions((prev) =>
+          prev.map((q) => (q._id === question._id ? result.data : q))
+        )
+        toast.success("Image uploaded successfully")
+      } else {
+        toast.error(result.error)
+      }
+      setQuickUploadingId(null)
+      const ref = quickUploadRefs.current.get(question._id)
+      if (ref) ref.value = ""
+    })
   }
 
   const handleAddQuestion = () => {
@@ -185,6 +271,10 @@ export default function QuestionManagementClient({
       toast.error("All options are required")
       return
     }
+    if (isUploadingImage) {
+      toast.error("Please wait for the image to finish uploading")
+      return
+    }
 
     startTransition(async () => {
       const result = await createQuestion(examId, batchId, testId, {
@@ -194,7 +284,7 @@ export default function QuestionManagementClient({
         optionC: newQuestion.optionC.trim(),
         optionD: newQuestion.optionD.trim(),
         correctOption: newQuestion.correctOption,
-        image: imagePreview, // base64 string
+        imageURL: uploadedImageURL, // Cloudinary URL or null
       })
 
       if (result.success) {
@@ -220,6 +310,10 @@ export default function QuestionManagementClient({
       toast.error("All options are required")
       return
     }
+    if (isUploadingImage) {
+      toast.error("Please wait for the image to finish uploading")
+      return
+    }
 
     startTransition(async () => {
       const updateData: {
@@ -229,7 +323,7 @@ export default function QuestionManagementClient({
         optionC: string
         optionD: string
         correctOption: CorrectOption
-        image?: string | null
+        imageURL?: string | null
         removeImage?: boolean
       } = {
         question: editingQuestion.question.trim(),
@@ -241,11 +335,14 @@ export default function QuestionManagementClient({
       }
 
       // Handle image
-      if (imagePreview && imagePreview.startsWith("data:image")) {
-        updateData.image = imagePreview
+      if (uploadedImageURL) {
+        // New image was uploaded to Cloudinary
+        updateData.imageURL = uploadedImageURL
       } else if (!imagePreview && editingQuestion.imageURL) {
+        // Image was removed
         updateData.removeImage = true
       }
+      // If imagePreview is the existing URL and no new upload, don't change image
 
       const result = await updateQuestion(examId, batchId, testId, editingQuestion._id, updateData)
 
@@ -255,6 +352,7 @@ export default function QuestionManagementClient({
         setIsEditDialogOpen(false)
         setSelectedImageFile(null)
         setImagePreview(null)
+        setUploadedImageURL(null)
         toast.success("Question updated successfully")
       } else {
         toast.error(result.error)
@@ -312,7 +410,9 @@ export default function QuestionManagementClient({
 
   const openEditDialog = (question: Question) => {
     setEditingQuestion(question)
+    // Show existing image as preview; clear any newly uploaded URL
     setImagePreview(question.imageURL)
+    setUploadedImageURL(null)
     setIsEditDialogOpen(true)
   }
 
@@ -427,14 +527,26 @@ export default function QuestionManagementClient({
                     accept="image/*"
                     onChange={(e) => handleImageChange(e)}
                     className="cursor-pointer"
+                    disabled={isUploadingImage}
                   />
-                  {imagePreview && (
+                  {isUploadingImage && (
+                    <div className="mt-2 flex items-center gap-2 text-sm text-muted-foreground">
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      Uploading to Cloudinary...
+                    </div>
+                  )}
+                  {imagePreview && !isUploadingImage && (
                     <div className="mt-3 relative inline-block">
                       <img
                         src={imagePreview}
                         alt="Question preview"
                         className="max-w-full h-auto max-h-48 rounded border"
                       />
+                      {uploadedImageURL && (
+                        <span className="absolute top-2 left-2 bg-green-500 text-white text-xs px-1.5 py-0.5 rounded">
+                          ✓ Uploaded
+                        </span>
+                      )}
                       <Button
                         type="button"
                         variant="destructive"
@@ -460,8 +572,8 @@ export default function QuestionManagementClient({
                 >
                   Cancel
                 </Button>
-                <Button onClick={handleAddQuestion} disabled={isPending}>
-                  {isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                <Button onClick={handleAddQuestion} disabled={isPending || isUploadingImage}>
+                  {(isPending || isUploadingImage) && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                   Add Question
                 </Button>
               </DialogFooter>
@@ -563,14 +675,26 @@ export default function QuestionManagementClient({
                       accept="image/*"
                       onChange={(e) => handleImageChange(e, true)}
                       className="cursor-pointer"
+                      disabled={isUploadingImage}
                     />
-                    {imagePreview && (
+                    {isUploadingImage && (
+                      <div className="mt-2 flex items-center gap-2 text-sm text-muted-foreground">
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        Uploading to Cloudinary...
+                      </div>
+                    )}
+                    {imagePreview && !isUploadingImage && (
                       <div className="mt-3 relative inline-block">
                         <img
                           src={imagePreview}
                           alt="Question preview"
                           className="max-w-full h-auto max-h-48 rounded border"
                         />
+                        {uploadedImageURL && (
+                          <span className="absolute top-2 left-2 bg-green-500 text-white text-xs px-1.5 py-0.5 rounded">
+                            ✓ Uploaded
+                          </span>
+                        )}
                         <Button
                           type="button"
                           variant="destructive"
@@ -599,8 +723,8 @@ export default function QuestionManagementClient({
                 >
                   Cancel
                 </Button>
-                <Button onClick={handleEditQuestion} disabled={isPending}>
-                  {isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                <Button onClick={handleEditQuestion} disabled={isPending || isUploadingImage}>
+                  {(isPending || isUploadingImage) && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
                   Save Changes
                 </Button>
               </DialogFooter>
@@ -692,9 +816,48 @@ export default function QuestionManagementClient({
                     </TableCell>
                     <TableCell className="text-center">
                       {question.imageURL ? (
-                        <ImageIcon className="h-4 w-4 text-green-600 mx-auto" />
+                        <div className="flex flex-col items-center gap-1">
+                          <a
+                            href={question.imageURL}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title="View full image"
+                          >
+                            <img
+                              src={question.imageURL}
+                              alt="Question"
+                              className="h-10 w-14 object-cover rounded border border-green-300 hover:opacity-80 transition-opacity cursor-pointer"
+                            />
+                          </a>
+                          <ImageIcon className="h-3 w-3 text-green-600" />
+                        </div>
                       ) : (
-                        <span className="text-muted-foreground text-xs">-</span>
+                        <>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            ref={(el) => {
+                              if (el) quickUploadRefs.current.set(question._id, el)
+                              else quickUploadRefs.current.delete(question._id)
+                            }}
+                            onChange={(e) => handleQuickImageUpload(e, question)}
+                          />
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            className="h-8 w-8 text-muted-foreground hover:text-green-600 hover:bg-green-50 mx-auto"
+                            title="Upload image for this question"
+                            disabled={quickUploadingId === question._id || isPending}
+                            onClick={() => quickUploadRefs.current.get(question._id)?.click()}
+                          >
+                            {quickUploadingId === question._id ? (
+                              <Loader2 className="h-4 w-4 animate-spin" />
+                            ) : (
+                              <Plus className="h-4 w-4" />
+                            )}
+                          </Button>
+                        </>
                       )}
                     </TableCell>
                     <TableCell className="text-right">

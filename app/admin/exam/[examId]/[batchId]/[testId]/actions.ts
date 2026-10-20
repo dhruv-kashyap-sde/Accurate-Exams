@@ -54,7 +54,7 @@ export async function createQuestion(
     optionC: string
     optionD: string
     correctOption: CorrectOption
-    image?: string | null // base64 string
+    imageURL?: string | null // Cloudinary URL (already uploaded)
   }
 ): Promise<ActionResponse<QuestionData>> {
   try {
@@ -77,13 +77,8 @@ export async function createQuestion(
     const existingQuestions = await getQuestionsByTest(testId)
     const order = existingQuestions.length + 1
 
-    // Handle image upload if provided
-    let imageURL: string | null = null
-    if (data.image && data.image.startsWith("data:image")) {
-      // In production, you'd upload to cloud storage here
-      // For now, we'll store the base64 directly (not recommended for production)
-      imageURL = data.image
-    }
+    // imageURL is already a Cloudinary URL (uploaded by the client via /api/upload/cloudinary)
+    const imageURL: string | null = data.imageURL ?? null
 
     const question = await createQuestionModel({
       test: testId,
@@ -93,7 +88,7 @@ export async function createQuestion(
       optionC: data.optionC.trim(),
       optionD: data.optionD.trim(),
       correctOption: data.correctOption,
-      imageURL,
+      imageURL: imageURL,
       order,
     })
 
@@ -224,7 +219,7 @@ export async function updateQuestion(
     optionC?: string
     optionD?: string
     correctOption?: CorrectOption
-    image?: string | null // base64 string or null to keep, undefined to not change
+    imageURL?: string | null // Cloudinary URL (already uploaded) or null to remove
     removeImage?: boolean
   }
 ): Promise<ActionResponse<QuestionData>> {
@@ -265,11 +260,11 @@ export async function updateQuestion(
       updateData.correctOption = data.correctOption
     }
 
-    // Handle image
+    // Handle image — imageURL is a Cloudinary URL already uploaded by the client
     if (data.removeImage) {
       updateData.imageURL = null
-    } else if (data.image && data.image.startsWith("data:image")) {
-      updateData.imageURL = data.image
+    } else if (data.imageURL !== undefined) {
+      updateData.imageURL = data.imageURL
     }
 
     const question = await updateQuestionModel(questionId, updateData)
